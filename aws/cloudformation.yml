@@ -1,0 +1,148 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'EC2 Ubuntu 20, SG puerto 3000, RDS PostgreSQL'
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC donde desplegar recursos
+  PublicSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Subred pública para EC2
+  DBSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Subredes para RDS
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: Llave para SSH
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues:
+      - t3.micro
+      - t3.small
+      - t3.medium
+  DBUsername:
+    Type: String
+    MinLength: 1
+  DBPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 8
+  DBName:
+    Type: String
+    Default: appdb
+  RepoUrl:
+    Type: String
+    Description: URL del repositorio Git que contiene la app
+  RepoBranch:
+    Type: String
+    Default: main
+    Description: Rama a clonar
+  JwtSecret:
+    Type: String
+    NoEcho: true
+    Description: Secreto para firmar JWT
+Resources:
+  Ec2SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Acceso SSH y puerto 3000
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 3000
+          ToPort: 3000
+          CidrIp: 0.0.0.0/0
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          FromPort: 0
+          ToPort: 0
+          CidrIp: 0.0.0.0/0
+
+  RdsSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Acceso a RDS desde EC2
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref Ec2SecurityGroup
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          FromPort: 0
+          ToPort: 0
+          CidrIp: 0.0.0.0/0
+
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Subnets para RDS
+      SubnetIds: !Ref DBSubnetIds
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      Engine: postgres
+      DBInstanceClass: db.t3.micro
+      AllocatedStorage: 20
+      MasterUsername: !Ref DBUsername
+      MasterUserPassword: !Ref DBPassword
+      DBName: !Ref DBName
+      VPCSecurityGroups:
+        - !Ref RdsSecurityGroup
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      PubliclyAccessible: true
+      MultiAZ: false
+
+  Ec2Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: '{{resolve:ssm:/aws/service/canonical/ubuntu/server/20.04/stable/current/amd64/hvm/ebs-gp2/ami-id}}'
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref PublicSubnetId
+      SecurityGroupIds:
+        - !Ref Ec2SecurityGroup
+      KeyName: !Ref KeyName
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -e
+          apt-get update -y
+          apt-get install -y ca-certificates curl gnupg lsb-release git
+          install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+          chmod a+r /etc/apt/keyrings/docker.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" > /etc/apt/sources.list.d/docker.list
+          apt-get update -y
+          apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+          systemctl enable docker
+          systemctl start docker
+
+          mkdir -p /opt/app
+          cd /opt/app
+          git clone --branch ${RepoBranch} ${RepoUrl} repo || true
+          cd repo
+
+          export DB_HOST=${Database.Endpoint.Address}
+          export DB_PORT=5432
+          export DB_USER=${DBUsername}
+          export DB_PASSWORD=${DBPassword}
+          export DB_NAME=${DBName}
+          export JWT_SECRET=${JwtSecret}
+          export PORT=3000
+          docker compose -f docker-compose.aws.yml up --build -d
+
+Outputs:
+  Ec2PublicIp:
+    Value: !GetAtt Ec2Instance.PublicIp
+    Export:
+      Name: Ec2PublicIp
+  RdsEndpoint:
+    Value: !GetAtt Database.Endpoint.Address
+    Export:
+      Name: RdsEndpoint

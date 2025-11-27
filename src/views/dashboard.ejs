@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1 class="title">Bienvenido</h1>
+      <p class="subtitle"><strong>Email:</strong> <%= user.email %></p>
+      <p>
+        <span class="badge <%= user.twofa_enabled ? 'badge-ok' : 'badge-off' %>">
+          <%= user.twofa_enabled ? '2FA activado' : '2FA desactivado' %>
+        </span>
+      </p>
+      <% if (!user.twofa_enabled) { %>
+        <form method="post" action="/web/2fa/enable" class="form">
+          <button class="btn btn-primary" type="submit">Habilitar 2FA</button>
+        </form>
+      <% } %>
+      <div class="spacer"></div>
+      <a class="link" href="/login">Salir</a>
+    </div>
+  </div>
+</body>
+</html>
